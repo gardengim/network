@@ -5,10 +5,10 @@ import { Db, IdentityStore, IdbPolicyStore, nextIncarnation, acquireProfile, Sto
 import { TrustDirectory, IdbTrustStore, bindNode, makeInvitation } from "./peer/trust.js";
 import { SignalHub } from "./signaling/hub.js";
 import { wssCarrier } from "./signaling/wss.js";
-import { ManualSignaling } from "./signaling/manual.js";
+import { ManualSignaling, CHALLENGE_PREFIX } from "./signaling/manual.js";
 import { LinkManager, initiator } from "./peer/linkmanager.js";
 import { Discovery, ContactCache, Issuer, IdbContactStore, idbIssuerState } from "./peer/discovery.js";
-import { Policy, fingerprint, showFingerprint, inviteToText } from "./protocol/wire.js";
+import { Policy, fingerprint, showFingerprint, inviteToText, decodeSignal, OFFER, INVITE_PREFIX } from "./protocol/wire.js";
 import { policyId } from "./peer/policy.js";
 import { hex, utf8 } from "./protocol/bytes.js";
 
@@ -91,6 +91,22 @@ export class App {
   approve(peer, fp) { return this._guard("approve", () => this.directory.approve(peer, fp)); }
   replace(peer, fp) { return this._guard("replace", () => this.directory.replace(peer, fp)); }
   remove(peer) { return this._guard("remove", () => this.directory.remove(peer)); }
+  // ---- pairing: ONE entry for whatever text the other device sent. It only picks which existing step the text belongs to; every check, approval and consent stays in that step
+  // (a pasted invitation is a candidate that trusts nothing; an offer is answered only if it answers one of MY challenges; an answer is verified by RtcNode.finish).
+  pair(text) {
+    return this._guard("pair", async () => {
+      const t = String(text).trim();
+      if (t.startsWith(INVITE_PREFIX)) return { kind: "invitation", ...(await this.receiveInvitation(t)) };
+      if (t.startsWith(CHALLENGE_PREFIX)) {                                        // I am the caller: the approved peers I am allowed to call and have a policy with
+        const ok = [...this.directory.bindings.keys()].filter((p) => initiator(this.id, p) && this.lm.authorized().has(p));
+        if (ok.length !== 1) throw new Error(ok.length ? "several peers could be called: use Connections > Manual signaling and name the peer" : "no approved peer with a larger Peer ID and a policy of yours: approve it and allow direct communication first");
+        return { kind: "challenge", peer: ok[0], reply: await this.manual.makeOffer(ok[0], t) };
+      }
+      let sig; try { sig = decodeSignal(t); } catch { throw new Error("this text is not an invitation, challenge, offer or answer"); }
+      if (sig.type === OFFER) return { kind: "offer", peer: sig.src, reply: await this.manual.answer(t) };
+      await this.manual.finish(t); return { kind: "answer", peer: sig.src };
+    });
+  }
   // ---- signaling configuration: explicit and local; nothing is announced, learned or searched
   async setLocators(peer, urls) {
     for (const u of urls) { const bad = checkLocator(u); if (bad) throw new Error(`${u}: ${bad}`); }

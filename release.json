@@ -1,11 +1,11 @@
 {
  "name": "p2p-topology-web",
  "version": "0.1.0",
- "root": "3beb19b7e06712928fc75094d738579f63e9470bd28015db9d0ceca84e8aa66f",
+ "root": "e46be701a17c8a9027c0fc5898106351b4f6dbeb4f2331adc2ddd5b92dc7fd46",
  "files": {
   "favicon.svg": "a075a26abecf0c16dc756d6dfd4334bd1f1cd0b4741ffb5fa61b300637f0ce11",
   "index.html": "3d6ddd2b1cced8d5c5a1853549028fc47df27a237b1437f3b79c83889fce9af7",
-  "src/app.js": "729ab7cee0003f6f689c00ef3fef3da08dfbc436f1438de5a5a229cc2ec45c98",
+  "src/app.js": "c1200b4be72088d2108f7e292a8fd2b8d2f4bbbbb325396abf03c07419a04b9a",
   "src/crypto/ed25519.js": "23f04683fbd9d3169beffeaa895fe42d9aa2d8b79aaea703b9146b34156b6b37",
   "src/peer/discovery.js": "259c26bc0f101ce08264fbf29edd1d48056f47b8b5ff0dd844fe291ccddb0f25",
   "src/peer/linkmanager.js": "905d741213916146e6a950431a21ab9af2b730f87cc85ecb731e958835c59030",
@@ -20,7 +20,7 @@
   "src/signaling/manual.js": "9a7ca6b3b13c354b2014c2cf0074566b4569e3ec179549f354caf55fcd0778bd",
   "src/signaling/wss.js": "3186c8c07a8069df2f71351c36af87c29f7654c041789922ce37ed11e1a9f416",
   "src/storage/idb.js": "cd0f91cc8d95f003d4092de4d330f14c6f1ee5dbe57e22e049257c61629fc94e",
-  "src/ui/main.js": "50dc0dc96db1a2fafe24cb580425441ad825c4a68a6c1d11f81a7e377811cc2e",
+  "src/ui/main.js": "86dc98ea005863ce2835ceb0240a1aec060ad9acd803e9c02e6f24891a0e7024",
   "src/ui/style.css": "6275d3f5e29c1d4728a7cb1495d51bca5dd817e87d7492994dc8aa6438b9f13b"
  }
 }

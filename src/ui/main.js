@@ -7,13 +7,13 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const kid of kids.flat()) e.append(kid instanceof Node ? kid : document.createTextNode(String(kid ?? "")));
   return e;
 };
-const SECTIONS = ["Identity", "Trust", "Connections", "Policies", "Topology", "Diagnostics", "About"];
+const SECTIONS = ["Identity", "Pair", "Trust", "Connections", "Policies", "Topology", "Diagnostics", "About"];
 let app, section = "Identity", flash = "", draft = {};
 const main = document.getElementById("main"), nav = document.getElementById("nav"), who = document.getElementById("who");
 
 main.addEventListener("input", (e) => { if (e.target.id) draft[e.target.id] = e.target.value; });
 const say = (text, bad = false) => { flash = (bad ? "✗ " : "✓ ") + text; render(); };
-const attempt = (fn, okText) => async () => { try { await fn(); say(okText); } catch (e) { say(e.message || String(e), true); } };
+const attempt = (fn, okText) => async () => { try { const r = await fn(); say(r?.note ?? okText); } catch (e) { say(e.message || String(e), true); } };
 const field = (name, label, opts = {}) => [h("label", { for: name }, label), (opts.area ? h("textarea", { id: name, "data-testid": name, value: draft[name] ?? "" }) : h("input", { id: name, "data-testid": name, autocomplete: "off", spellcheck: "false" })),
   (() => { const el = null; return el; })()].filter(Boolean);
 const val = (id) => document.getElementById(id)?.value ?? "";
@@ -25,6 +25,7 @@ function identity(v) {
     h("div", { class: "card" }, h("p", {}, "Peer ID: ", h("code", { "data-testid": "peer-id" }, v.id)), h("p", {}, "Fingerprint: ", h("code", { "data-testid": "fingerprint" }, v.fingerprint)),
       h("p", { class: "mute" }, "Give your Peer ID and fingerprint to the people you want to connect with, over a channel you already trust. Your private key never leaves this browser and cannot be exported."),
       h("p", { class: "mute" }, "Incarnation ", v.incarnation, " (it rises on every start so peers can tell a restart from a replay).")),
+    h("div", { class: "card" }, h("h3", {}, "Connect a device"), h("p", {}, "The guided way: ", h("button", { "data-testid": "to-pair", onclick: () => { section = "Pair"; render(); } }, "Pair with another device"))),
     h("div", { class: "card" }, h("h3", {}, "Invitation for others"),
       h("p", { class: "mute" }, "A signed statement of your Peer ID and key. It carries no address (a browser cannot be called) and trusts nothing by itself: the other person must compare your fingerprint, read to them over a channel they already trust, before approving it."),
       h("textarea", { id: "my-invite", "data-testid": "my-invite", readonly: true }),
@@ -32,15 +33,51 @@ function identity(v) {
         h("button", { "data-testid": "invite-copy", onclick: attempt(async () => { const t = draft["my-invite"]; if (!t) throw new Error("make the invitation first"); try { await navigator.clipboard.writeText(t); } catch { document.getElementById("my-invite").select(); throw new Error("copying is not allowed here: the text is selected, copy it by hand"); } }, "copied") }, "Copy"))),
     h("div", { class: "card" }, h("p", {}, "Public key: ", h("code", {}, v.publicKey))));
 }
+// Guided pairing: the same steps as Trust, Policies and Connections > Manual signaling, in order, with the clipboard done for you. Nothing here decides for you: you still
+// compare the fingerprint and type it, you still press the button that allows communication, and every signed message is checked exactly as before.
+const copy = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
+const sent = async (reply, to, what) => { draft["pair-out"] = reply; const c = await copy(reply); return `${what}: ${c ? "copied, " : "select and copy the text below, "}send it to ${to}`; };
+const take = async (text) => {
+  const r = await app.pair(text);
+  if (r.kind === "invitation") return r.status === "known" ? `${r.id} is already approved` : `read the code of ${r.id}: compare its fingerprint with the one on ${r.id}'s own screen, type it below and approve`;
+  if (r.kind === "challenge") return sent(r.reply, r.peer, "offer made");
+  if (r.kind === "offer") return sent(r.reply, r.peer, "answer made");
+  return `answer from ${r.peer} applied: the connection is coming up`;
+};
+const pasteAndGo = async () => { let t; try { t = await navigator.clipboard.readText(); } catch { throw new Error("this browser did not let the page read the clipboard: paste the text into the box and press Continue"); } if (!t.trim()) throw new Error("the clipboard is empty"); return take(t); };
+function pair(v, code) {
+  const peerCard = (p) => {
+    const pol = v.policies.find((x) => x.parties.includes(p)), c = v.connections.find((x) => x.peer === p), iCall = c?.role === "I call";
+    let step;
+    if (!pol) step = [h("p", {}, "Next: allow direct communication with ", h("code", {}, p), ". This is your consent; do it on both devices."), h("button", { "data-testid": "pair-allow", onclick: attempt(async () => { await app.propose({ parties: [v.id, p] }); }, `you allow communication with ${p}`) }, `Allow communication with ${p}`)];
+    else if (c?.link === "open") step = [h("p", { class: "ok", "data-testid": "pair-done" }, `Connected to ${p}. `, pol.agreed ? "Both of you agreed to the policy." : `Waiting for ${p} to agree to the policy.`)];
+    else if (iCall) step = [h("p", {}, "Next: on ", h("code", {}, p), " press Start connection, then paste what it shows here (the button below the box).")];
+    else step = [h("p", {}, "Next: press Start connection, send the text to ", h("code", {}, p), ", then paste its reply here. (Do this after ", p, " approved you and allowed communication.)"),
+      h("button", { "data-testid": "pair-start", onclick: attempt(async () => ({ note: await sent(app.manual.issueChallenge(), p, "challenge made") }), "") }, "Start connection")];
+    return h("div", { class: "card", "data-testid": "pair-peer" }, h("h3", {}, p, " ", h("small", {}, "approved")), ...step);
+  };
+  return h("section", {}, h("h2", {}, "Pair with another device"),
+    h("p", { class: "mute" }, "Open this page on both devices, create an identity on each, then follow the numbers. Everything stays on the two devices: nothing is sent to a server."),
+    h("div", { class: "card" }, h("h3", {}, "1. Your code"), h("p", { class: "mute" }, "It names you and holds your public key, nothing else. Send it to the other device."),
+      h("textarea", { id: "pair-code", "data-testid": "pair-code", readonly: true }, code),
+      h("button", { "data-testid": "pair-copy", onclick: attempt(async () => { if (!(await copy(code))) { document.getElementById("pair-code").select(); throw new Error("copying is blocked here: the text is selected, copy it by hand"); } }, "copied") }, "Copy my code")),
+    h("div", { class: "card" }, h("h3", {}, "2. What the other device sent"), h("p", { class: "mute" }, "Its code, or later a challenge, offer or answer: paste whatever it sent; the page works out what to do and puts the reply on your clipboard."),
+      h("button", { "data-testid": "pair-paste", onclick: attempt(async () => ({ note: await pasteAndGo() }), "") }, "Paste from clipboard and continue"),
+      ...field("pair-in", "or paste it here", { area: true }), h("button", { "data-testid": "pair-go", onclick: attempt(async () => { const t = val("pair-in"); draft["pair-in"] = ""; return { note: await take(t) }; }, "") }, "Continue"),
+      ...field("pair-out", "Send this back (already copied when possible)", { area: true })),
+    ...v.pending.map(candidate), ...v.trust.map(peerCard),
+    !v.pending.length && !v.trust.length ? h("p", { class: "mute" }, "Nobody is paired yet.") : "");
+}
+const candidate = (c) => h("div", { class: "card", "data-testid": "candidate" }, h("p", {}, "Candidate ", h("code", {}, c.id)), h("p", {}, "Fingerprint ", h("code", {}, c.fingerprint)), h("p", { class: "mute", "data-testid": "cand-where" }, c.endpoints.length ? "Can be called at: " + c.endpoints.join(", ") : "Gave no address: it cannot be called; it can only call, or be reached by manual or relayed signaling."),
+      h("label", { for: "fp-" + c.id }, "Type or paste the fingerprint you compared"), h("input", { id: "fp-" + c.id, "data-testid": "fp-input", autocomplete: "off" }),
+      h("div", { class: "row" }, h("button", { "data-testid": "approve", onclick: attempt(() => app.approve(c.id, val("fp-" + c.id)), `approved ${c.id}`) }, "Approve this key"),
+        h("button", { onclick: attempt(() => app.replace(c.id, val("fp-" + c.id)), `replaced the key of ${c.id}`) }, "Replace the approved key")));
 function trust(v) {
   return h("section", {}, h("h2", {}, "Trust"),
     h("p", { class: "mute" }, "A peer is trusted only after you compare its fingerprint with one you got somewhere else. Nothing is trusted because it connected, was relayed, or was introduced."),
     h("div", { class: "card" }, h("h3", {}, "Paste an invitation"), ...field("inv", "Invitation text", { area: true }),
       h("button", { "data-testid": "inv-read", onclick: attempt(async () => { keep(); const r = await app.receiveInvitation(val("inv")); draft.cand = `${r.id}`; draft.candfp = ""; draft.inv = ""; }, "invitation read: it is a candidate only") }, "Read invitation")),
-    ...v.pending.map((c) => h("div", { class: "card", "data-testid": "candidate" }, h("p", {}, "Candidate ", h("code", {}, c.id)), h("p", {}, "Fingerprint ", h("code", {}, c.fingerprint)), h("p", { class: "mute", "data-testid": "cand-where" }, c.endpoints.length ? "Can be called at: " + c.endpoints.join(", ") : "Gave no address: it cannot be called; it can only call, or be reached by manual or relayed signaling."),
-      h("label", { for: "fp-" + c.id }, "Type or paste the fingerprint you compared"), h("input", { id: "fp-" + c.id, "data-testid": "fp-input", autocomplete: "off" }),
-      h("div", { class: "row" }, h("button", { "data-testid": "approve", onclick: attempt(() => app.approve(c.id, val("fp-" + c.id)), `approved ${c.id}`) }, "Approve this key"),
-        h("button", { onclick: attempt(() => app.replace(c.id, val("fp-" + c.id)), `replaced the key of ${c.id}`) }, "Replace the approved key")))),
+    ...v.pending.map(candidate),
     h("h3", {}, "Approved peers"), v.trust.length ? v.trust.map((p) => h("div", { class: "card row", "data-testid": "trusted" }, h("code", {}, p), h("button", { class: "danger", onclick: attempt(() => app.remove(p), `removed ${p}: its sessions are closed now`) }, "Remove"))) : h("p", { class: "mute" }, "None yet."));
 }
 function connections(v) {
@@ -123,7 +160,7 @@ async function render() {
   if (app.state === "needs-identity") body = h("section", {}, h("h2", {}, "Create this browser's identity"), h("p", {}, "Choose a Peer ID. It is a name, not a secret, and it decides who calls whom (the smaller ID calls). A key is made and kept in this browser; it cannot be exported."), ...field("new-id", "Peer ID"),
     h("button", { "data-testid": "create-identity", onclick: async () => { keep(); const bad = checkPeerId(val("new-id")); if (bad) return say(bad, true); try { await app.createIdentity(val("new-id")); watch(); section = "Identity"; say("identity created"); } catch (e) { say(e.message, true); } } }, "Create identity"));
   else if (!v) body = h("section", {}, h("h2", {}, { locked: "Another tab is using this profile", unavailable: "This browser cannot run a peer here", damaged: "The stored identity is damaged" }[app.state] ?? app.state), h("p", { "data-testid": "why" }, app.why), h("p", { class: "mute" }, "Nothing was created and nothing will be replaced."));
-  else body = section === "About" ? await about() : { Identity: identity, Trust: trust, Connections: connections, Policies: policies, Topology: topology, Diagnostics: diagnostics }[section](v);
+  else body = section === "About" ? await about() : section === "Pair" ? pair(v, await app.myInvitation()) : { Identity: identity, Trust: trust, Connections: connections, Policies: policies, Topology: topology, Diagnostics: diagnostics }[section](v);
   main.replaceChildren(flash ? h("p", { role: "status", "data-testid": "flash", class: flash.startsWith("✗") ? "bad" : "ok" }, flash) : "", body);
   refill();
 }
