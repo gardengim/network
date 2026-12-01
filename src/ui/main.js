@@ -113,13 +113,15 @@ async function about() {
       h("li", {}, "It needs a secure context (https or localhost) for Web Crypto, and a browser with Ed25519 and WebRTC."), h("li", {}, "Only one tab at a time may use a profile.")));
 }
 
+let shown = "";
 async function render() {
+  shown = picture();
   const v = app.state === "running" ? app.view() : null;
   who.textContent = v ? `${v.id} · ${v.fingerprint}` : "";
   nav.replaceChildren(...SECTIONS.map((s) => h("button", { "aria-current": String(s === section), "data-testid": "nav-" + s.toLowerCase(), onclick: () => { section = s; flash = ""; render(); } }, s)));
   let body;
   if (app.state === "needs-identity") body = h("section", {}, h("h2", {}, "Create this browser's identity"), h("p", {}, "Choose a Peer ID. It is a name, not a secret, and it decides who calls whom (the smaller ID calls). A key is made and kept in this browser; it cannot be exported."), ...field("new-id", "Peer ID"),
-    h("button", { "data-testid": "create-identity", onclick: async () => { keep(); const bad = checkPeerId(val("new-id")); if (bad) return say(bad, true); try { await app.createIdentity(val("new-id")); app.subscribe(render); section = "Identity"; say("identity created"); } catch (e) { say(e.message, true); } } }, "Create identity"));
+    h("button", { "data-testid": "create-identity", onclick: async () => { keep(); const bad = checkPeerId(val("new-id")); if (bad) return say(bad, true); try { await app.createIdentity(val("new-id")); watch(); section = "Identity"; say("identity created"); } catch (e) { say(e.message, true); } } }, "Create identity"));
   else if (!v) body = h("section", {}, h("h2", {}, { locked: "Another tab is using this profile", unavailable: "This browser cannot run a peer here", damaged: "The stored identity is damaged" }[app.state] ?? app.state), h("p", { "data-testid": "why" }, app.why), h("p", { class: "mute" }, "Nothing was created and nothing will be replaced."));
   else body = section === "About" ? await about() : { Identity: identity, Trust: trust, Connections: connections, Policies: policies, Topology: topology, Diagnostics: diagnostics }[section](v);
   main.replaceChildren(flash ? h("p", { role: "status", "data-testid": "flash", class: flash.startsWith("✗") ? "bad" : "ok" }, flash) : "", body);
@@ -128,5 +130,10 @@ async function render() {
 
 app = await App.start({ dbName: new URLSearchParams(location.search).get("profile") ?? "p2p-topology" });
 window.app = app;                                       // for tests and for the curious; it grants nothing the page does not already hold
-if (app.state === "running") app.subscribe(() => { if (!main.contains(document.activeElement) || !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) render(); });
+// Redraw only when what is shown changed AND the person is not interacting: the app ticks every second, and redrawing an unchanged page threw away text selections,
+// lost focus and swallowed clicks that landed mid-redraw (and wiped the About check's verdict).
+const picture = () => app.state === "running" ? JSON.stringify(app.view(), (_, x) => (typeof x === "bigint" ? x.toString() : x)) : "";
+const interacting = () => { const a = document.activeElement, sel = getSelection(); return (main.contains(a) && ["INPUT", "TEXTAREA"].includes(a.tagName)) || (sel && !sel.isCollapsed && main.contains(sel.anchorNode)); };
+const watch = () => app.subscribe(() => { if (!interacting() && picture() !== shown) render(); });
+if (app.state === "running") watch();
 await render();
