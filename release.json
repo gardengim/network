@@ -1,0 +1,26 @@
+{
+ "name": "p2p-topology-web",
+ "version": "0.1.0",
+ "root": "3df321d1d24314c8006b09400eeb73124df53fa47008f48fee2c5ced2577e358",
+ "files": {
+  "favicon.svg": "a075a26abecf0c16dc756d6dfd4334bd1f1cd0b4741ffb5fa61b300637f0ce11",
+  "index.html": "3d6ddd2b1cced8d5c5a1853549028fc47df27a237b1437f3b79c83889fce9af7",
+  "src/app.js": "729ab7cee0003f6f689c00ef3fef3da08dfbc436f1438de5a5a229cc2ec45c98",
+  "src/crypto/ed25519.js": "23f04683fbd9d3169beffeaa895fe42d9aa2d8b79aaea703b9146b34156b6b37",
+  "src/peer/discovery.js": "259c26bc0f101ce08264fbf29edd1d48056f47b8b5ff0dd844fe291ccddb0f25",
+  "src/peer/linkmanager.js": "905d741213916146e6a950431a21ab9af2b730f87cc85ecb731e958835c59030",
+  "src/peer/messaging.js": "a240ad24afa0e916360a533fffb1012456b6021876d500087639c74244b34197",
+  "src/peer/policy.js": "0dc843ea793218aad3c041f3696a815a63901bded0f1903f198c867809ade85c",
+  "src/peer/trust.js": "a76037998de8016358bf58c53dcbb45bfa56086d344f27b85a5791e987afb89a",
+  "src/protocol/bytes.js": "479a29222082360ef50d21c749ff945f2052b79d618d2e148816a20add26dee8",
+  "src/protocol/endpoint.js": "9001bc7208fdd7d8881742d0b887c1e0efe7d288886dfcffbfb2837bfc1f510d",
+  "src/protocol/wire.js": "4d77c5833fc2b0e5fac24974d6af7c944e85d5d175dcea8bcd74eef401517fef",
+  "src/rtc/node.js": "e8567c14257e32db88667643c642ce643cce68fa17968001bf22c8f421da14a6",
+  "src/signaling/hub.js": "6338df279b908b1c8405a0628ad623e4afabb055691e994138c6760490320d91",
+  "src/signaling/manual.js": "9a7ca6b3b13c354b2014c2cf0074566b4569e3ec179549f354caf55fcd0778bd",
+  "src/signaling/wss.js": "3186c8c07a8069df2f71351c36af87c29f7654c041789922ce37ed11e1a9f416",
+  "src/storage/idb.js": "cd0f91cc8d95f003d4092de4d330f14c6f1ee5dbe57e22e049257c61629fc94e",
+  "src/ui/main.js": "4cc3bfafd7e57849d23cf438f34a1486ceab47c1b6a47cb85301d3dbacddf51b",
+  "src/ui/style.css": "6275d3f5e29c1d4728a7cb1495d51bca5dd817e87d7492994dc8aa6438b9f13b"
+ }
+}

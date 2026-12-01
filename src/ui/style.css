@@ -1,0 +1,23 @@
+:root { --bg:#fff; --fg:#1b1f24; --mute:#59636e; --line:#d0d7de; --acc:#0b57d0; --ok:#1a7f37; --bad:#b3261e; --warn:#8a5a00; --card:#f6f8fa; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --mute:#9aa4af; --line:#30363d; --acc:#79b0ff; --ok:#56d364; --bad:#ff7b72; --warn:#e3b341; --card:#161b22; } }
+* { box-sizing: border-box; }
+body { margin:0; font:16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+header, main, footer, nav { max-width:60rem; margin:0 auto; padding:.5rem 1rem; }
+h1 { margin:.5rem 0 0; font-size:1.3rem; } h1 small { color:var(--mute); font-weight:400; }
+h2 { font-size:1.1rem; margin:1.2rem 0 .4rem; } h3 { font-size:1rem; margin:.8rem 0 .3rem; }
+nav { display:flex; flex-wrap:wrap; gap:.4rem; border-bottom:1px solid var(--line); }
+nav button { min-height:44px; }
+button, input, textarea, select { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:.45rem .6rem; }
+button { cursor:pointer; min-height:44px; } button[aria-current="true"] { border-color:var(--acc); color:var(--acc); } button.danger { color:var(--bad); }
+input, textarea { width:100%; } textarea { min-height:5.5rem; font-family:ui-monospace, monospace; font-size:.85rem; }
+label { display:block; margin:.6rem 0 .2rem; font-weight:600; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.7rem .9rem; margin:.5rem 0; }
+.row { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; } .row > * { flex:0 1 auto; }
+.mute { color:var(--mute); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+code, .mono { font-family:ui-monospace, monospace; font-size:.85rem; word-break:break-all; }
+table { border-collapse:collapse; width:100%; } th, td { border-bottom:1px solid var(--line); text-align:left; padding:.3rem .4rem; vertical-align:top; } .scroll { overflow-x:auto; }
+svg { width:100%; height:auto; max-height:22rem; border:1px solid var(--line); border-radius:8px; background:var(--card); } svg text { fill:var(--fg); font-size:12px; }
+.edge-conn { stroke:var(--ok); stroke-width:2.5; } .edge-topo { stroke:var(--acc); stroke-width:1.5; stroke-dasharray:5 4; } .edge-multi { stroke:var(--warn); stroke-width:2; stroke-dasharray:2 4; }
+footer { color:var(--mute); font-size:.85rem; }
+@media (max-width:40rem) { header, main, footer, nav { padding:.4rem .75rem; } .row { flex-direction:column; align-items:stretch; } }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.5rem 0; }
