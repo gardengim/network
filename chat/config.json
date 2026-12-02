@@ -1,0 +1,5 @@
+{
+  "note": "The connection service(s) this site uses to introduce two browsers. No secrets belong here: an invitation is public (an identity and its public key), a locator is a wss:// address. Replace or add entries to change service; see DEPLOYMENT.",
+  "bootstraps": [],
+  "ice": [{ "urls": "stun:stun.l.google.com:19302" }]
+}

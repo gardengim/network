@@ -2,8 +2,9 @@
 // authenticated RTC sessions. Everything is signed by the END that sends it, so a relay can neither change a byte nor speak for an end; a relay checks
 // only what it can check without trusting anybody, keeps NO state about a transaction, and forwards the bytes unchanged.
 // The browser can be an end (it calls through a relay, or answers a call that came through one) and a relay (only for pairs it was told to carry).
-import { S, SIG, SIGNOTICE, MAX_SIG_BODY, MAX_SIG_PATH, MAX_ID, encodeSigFrame, decodeSigFrame, sigSigned, encodeSigNotice, decodeSigNotice, goesForward, WireError } from "../protocol/wire.js";
-import { eq, b64decodeValidate, b64encode } from "../protocol/bytes.js";
+import { S, SIG, SIGNOTICE, MAX_PROOF, MAX_SIG_BODY, MAX_SIG_PATH, MAX_ID, encodeSigFrame, decodeSigFrame, sigSigned, encodeSigNotice, decodeSigNotice, goesForward, WireError } from "../protocol/wire.js";
+import { eq, b64decodeValidate, b64encode, concat, u16 } from "../protocol/bytes.js";
+import { decodeInvitation, inviteSigned } from "../protocol/wire.js";
 import { verify } from "../crypto/ed25519.js";
 import { sameBinding } from "../rtc/node.js";
 
@@ -29,6 +30,8 @@ export class SignalHub {
   constructor(node, { lifetime = 15, maxIncoming = 8, maxOutgoing = 16, seenCap = 512 } = {}) {
     this.node = node; this.lifetime = lifetime; this.maxIncoming = maxIncoming; this.maxOutgoing = maxOutgoing; this.seenCap = seenCap;
     this.relay = new Set(); this.responder = null; this.screen = null; this.retire = null;
+    this.introduced = null;                             // Experiment 19: (src, invitationBytes, proof, path) => void: the application's decision about an INTRODUCE (null: dropped)
+    this.carryNeighbours = false;                       // Experiment 19 (default OFF): also carry signaling between two peers that both have an open session with me
     this.tx = new Map(); this.inc = new Map(); this.est = new Map(); this.estIn = new Map(); this.seen = new Map();
     this.count = {}; this.history = [];
     node.listeners.push(() => this._linksChanged());
@@ -66,7 +69,7 @@ export class SignalHub {
     if (this.tx.size >= this.maxOutgoing) throw new SigError("busy");
     const tx = call ?? new Call();
     if (tx.state !== "new") throw new SigError("call already used");
-    Object.assign(tx, { txid: rnd(16), path, peer, auth: node.binding(peer), state: "pending" });
+    Object.assign(tx, { txid: rnd(16), path, peer, auth: node.binding(peer), state: "pending", startedAt: Date.now() });
     const key = hexOf(tx.txid);
     this.tx.set(key, tx);
     const end = Date.now() + timeoutMs;
@@ -142,11 +145,12 @@ export class SignalHub {
   }
   _carry(link, f, i, data, fwd) {                       // permission, then the next hop, then the same bytes onward: no signature check, no state
     const node = this.node, path = f.path;
-    if (!this.relay.has(pair(path[0], path[path.length - 1]))) { node._drop("sig-relay-refused", link); return this._notice(link, N_REFUSED, f); }
+    if (!this.relay.has(pair(path[0], path[path.length - 1])) && !this._neighbours(path)) { node._drop("sig-relay-refused", link); return this._notice(link, N_REFUSED, f); }
     const nxt = fwd ? path[i + 1] : path[i - 1];
     if (!this._put(nxt, data)) { node._drop("sig-no-route", link); return this._notice(link, N_NO_ROUTE, f); }
     this._n("relayed");
   }
+  _neighbours(path) { return this.carryNeighbours && path.length === 3 && !!this._link(path[0]) && !!this._link(path[2]); }   // PROTOCOL.md 29.3: still stateless, rate-limited, no trust
   _notice(link, reason, f) { if (f.stage !== S.CANCEL && this.node._allow(link.remote, "notice")) link.channel.send(encodeSigNotice(reason, f.txid, f.src, f.path)); }
   _onNotice(link, data) {
     const node = this.node;
@@ -169,7 +173,41 @@ export class SignalHub {
     if (l2 && node._allow(back, "notice")) l2.channel.send(encodeSigNotice(reason, txid, origin, path));
   }
 
+  // ---- INTRODUCE (Experiment 19): "this key exists", from a peer I have not approved. The hook decides; nothing is trusted because of it.
+  // path = [me, relay.., peer]; invitation: raw bytes of MY invitation; proof: opaque bytes (<= 256) for the other application. -> true if the first hop took it.
+  async introduce(path, invitation, proof = new Uint8Array(0)) {
+    const node = this.node;
+    validPath(path, node.id);
+    if (proof.length > MAX_PROOF || invitation.length > 0xffff) throw new SigError("introduction too large");
+    const f = { stage: S.INTRODUCE, txid: rnd(16), src: node.id, dst: path[path.length - 1], path, body: concat(u16(invitation.length), invitation, proof) };
+    f.sig = await node._identity.sign(sigSigned(f));
+    this._n("introduced");
+    return this._put(path[1], encodeSigFrame(f));
+  }
+  async _onIntroduce(link, f) {
+    const node = this.node;
+    if (!this.introduced) return node._drop("sig-disabled", link);
+    if (f.dst !== node.id || f.path[f.path.length - 2] !== link.remote) return node._drop("sig-bad-path", link);
+    this._purge();
+    const k = seenKey(f.src, f.txid);
+    if (this.seen.has(k)) return node._drop("sig-replay", link);
+    let raw, proof, inv;
+    try {
+      const n = (f.body[0] << 8) | f.body[1];
+      raw = f.body.slice(2, 2 + n); proof = f.body.slice(2 + n);
+      if (f.body.length < 2 || raw.length !== n || proof.length > MAX_PROOF) throw new WireError("lengths");
+      inv = decodeInvitation(raw);
+      if (inv.id !== f.src || !(await verify(inv.key, inv.sig, inviteSigned(inv))) || (inv.expires !== 0n && BigInt(Math.floor(Date.now() / 1000)) >= inv.expires)) throw new WireError("invitation");
+    } catch (e) { if (e instanceof WireError) return node._drop("sig-malformed", link); throw e; }
+    if (!(await frameAuthentic(f, inv.key))) return node._drop("sig-forged", link);
+    this.seen.set(k, [node._clock() + 4 * this.lifetime, "introduced"]);
+    while (this.seen.size > this.seenCap) this.seen.delete(this.seen.keys().next().value);
+    this._n("introductions");
+    this.introduced(f.src, raw, proof, f.path);
+  }
+
   async _endpoint(link, f) {
+    if (f.stage === S.INTRODUCE) return this._onIntroduce(link, f);
     const node = this.node, key = node.keys.get(f.src);
     if (!key) return node._drop("sig-unknown-peer", link);
     if (f.stage === S.REQUEST) return this._onRequest(link, f, key);

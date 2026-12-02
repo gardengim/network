@@ -64,9 +64,11 @@ export class IdentityStore {
       throw new StorageError("damaged", "the stored identity record is not usable; it was NOT replaced");
     return { identity: Identity.fromStored(rec.privateKey, rec.publicKey), id: rec.id, created: rec.created, fresh: false };
   }
+  // id: the Peer ID, or (Experiment 19) a function publicKey => id (e.g. a self-certifying ID), called once the key exists and before anything is stored
   async create(id) {
     if (await this.db.get("identity", "self") !== undefined) throw new StorageError("exists", "an identity already exists here; reset it explicitly first");
     const identity = await Identity.generate();
+    if (typeof id === "function") id = await id(identity.publicKey);
     await this.db.write([["identity", "put", "self", { id, publicKey: identity.publicKey, privateKey: identity.privateKey, created: Date.now() }]]);
     return { identity, id, created: Date.now(), fresh: true };
   }

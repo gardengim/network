@@ -8,9 +8,11 @@ import { wssCarrier } from "./signaling/wss.js";
 import { ManualSignaling, CHALLENGE_PREFIX } from "./signaling/manual.js";
 import { LinkManager, initiator } from "./peer/linkmanager.js";
 import { Discovery, ContactCache, Issuer, IdbContactStore, idbIssuerState } from "./peer/discovery.js";
-import { Policy, fingerprint, showFingerprint, inviteToText, decodeSignal, OFFER, INVITE_PREFIX } from "./protocol/wire.js";
+import { Policy, fingerprint, showFingerprint, inviteToText, decodeInvitation, decodeSignal, OFFER, INVITE_PREFIX } from "./protocol/wire.js";
 import { policyId } from "./peer/policy.js";
 import { hex, utf8 } from "./protocol/bytes.js";
+import { selfCertifyingId } from "./crypto/idcert.js";
+import { encodeInvitation } from "./protocol/wire.js";
 
 export const RELEASE = { name: "p2p-topology-web", note: "browser peer; see release.json for the hashes of this exact build" };
 const MAX_LOG = 200;
@@ -34,7 +36,8 @@ export function checkLocator(url) {
 export class App {
   constructor() { this.state = "new"; this.log = []; this.listeners = new Set(); this.counts = {}; }
   // -> App. state: "locked" (another tab holds the profile) | "unavailable" (no durable storage: refuse, do not run with a throwaway identity) | "needs-identity" | "running"
-  static async start({ dbName = "p2p-topology", ice = null, now = () => Date.now() / 1000 } = {}) {
+  // autoIdentity (Experiment 19): a profile that has none gets one right away, with a self-certifying Peer ID. A stored identity that cannot be read is NEVER replaced ("damaged").
+  static async start({ dbName = "p2p-topology", ice = null, now = () => Date.now() / 1000, autoIdentity = false } = {}) {
     const a = new App(); a.dbName = dbName; a.ice = ice; a.now = now;
     if (!globalThis.crypto?.subtle || !globalThis.RTCPeerConnection || !globalThis.indexedDB) {
       a.state = "unavailable"; a.why = "this browser or context lacks " + [!globalThis.crypto?.subtle && "Web Crypto (needs a secure context: https or localhost)", !globalThis.RTCPeerConnection && "WebRTC", !globalThis.indexedDB && "IndexedDB"].filter(Boolean).join(", ");
@@ -44,12 +47,17 @@ export class App {
     if (!lease.held) { a.state = "locked"; a.why = lease.reason; return a; }
     try { a.db = await Db.open(dbName); } catch (e) { a.state = "unavailable"; a.why = e instanceof StorageError ? e.message : String(e); return a; }
     try { a.rec = await new IdentityStore(a.db).load(); } catch (e) { a.state = "damaged"; a.why = String(e.message ?? e); return a; }
-    if (!a.rec) { a.state = "needs-identity"; return a; }
+    if (!a.rec) {
+      a.state = "needs-identity";
+      if (autoIdentity) await a.createIdentity(selfCertifyingId);
+      return a;
+    }
     await a._run();
     return a;
   }
+  // id: a Peer ID, or a function publicKey => Peer ID (see idcert.js)
   async createIdentity(id) {
-    const bad = checkPeerId(id); if (bad) throw new Error(bad);
+    if (typeof id !== "function") { const bad = checkPeerId(id); if (bad) throw new Error(bad); }
     if (this.state !== "needs-identity") throw new Error("this profile already has an identity");
     this.rec = await new IdentityStore(this.db).create(id);
     await this._run();
@@ -66,6 +74,7 @@ export class App {
     await this.node.open();
     await bindNode(this.directory, this.node);
     this.hub = new SignalHub(this.node);
+    this.introductions = new Set(); this.hub.introduced = (src, raw, proof, path) => { for (const f of [...this.introductions]) { try { f(src, raw, proof, path); } catch (e) { this._note("introduction-handler-failed", e.message); } } };
     const cache = await new ContactCache(this.directory.keys, { store: new IdbContactStore(this.db) }).load();
     this.discovery = new Discovery(this.node, { cache, issuer: await new Issuer(id, identity, { state: idbIssuerState(this.db) }).load() });
     this.lm = new LinkManager(this.node, { contacts: this.settings.locators, carriers: { wss: wssCarrier() }, signalPaths: this.settings.paths, retry: { base: 0.5, cap: 4, stable: 3, rest: 30 }, timeout: 20 });
@@ -91,6 +100,40 @@ export class App {
   approve(peer, fp) { return this._guard("approve", () => this.directory.approve(peer, fp)); }
   replace(peer, fp) { return this._guard("replace", () => this.directory.replace(peer, fp)); }
   remove(peer) { return this._guard("remove", () => this.directory.remove(peer)); }
+  // ---- Experiment 19: generic building blocks for an application that wants peers to find each other with no manual step. None of them knows what the application is.
+  // A peer's own invitation as bytes (identity only, no endpoint), for an INTRODUCE or an ENROLL prefix.
+  async myInvitationBytes() { return encodeInvitation(await makeInvitation(this.id, this.identity, [], 0n)); }
+  // The application's DECISION to trust a key, taken after IT validated whatever authority it relies on (a capability link, a ticket proof, an operator's configuration).
+  // This is the existing receive -> approve path (nothing is trusted on the strength of arriving): `invitation` is text (INVITE_PREFIX) or the invitation's bytes.
+  async admitPeer(invitation, via = "application decision") {
+    const text = typeof invitation === "string" ? invitation : inviteToText(decodeInvitation(invitation));
+    return this._guard("admit", async () => { const r = await this.directory.receive(text.trim(), via); if (r.status === "known") return r.candidate; if (r.status !== "new") throw new Error(`not admitted: ${r.status}`); await this.directory.approve(r.candidate.id, r.candidate.fingerprint); return r.candidate; });
+  }
+  // Tell `peer` (over `path` = [me, relay.., peer]) that my key exists, with an opaque proof only the peer's application can judge. One frame, no reply; repeat it if you need to.
+  introduce(path, proof = new Uint8Array(0)) { return this.myInvitationBytes().then((inv) => this.hub.introduce(path, inv, proof)); }
+  // fn(src, invitationBytes, proof, path): called for every INTRODUCE that arrived addressed to me, after the network verified its signature under the key it carries. It approves nobody.
+  onIntroduction(fn) { this.introductions.add(fn); return () => this.introductions.delete(fn); }
+  // Open admission at a bootstrap I am configured to use (PROTOCOL.md 29.2): trust its key (given by whoever configured me), call its door with my invitation in front of my offer,
+  // authorize the adjacency with it. {id, invitation (text), locators: [wss urls]}. Memory only: call it again at every start. Nothing here is a Contact or an identity authority.
+  async useBootstrap({ id, invitation, locators }) {
+    for (const u of locators) { const bad = checkLocator(u); if (bad) throw new Error(`${u}: ${bad}`); }
+    await this.admitPeer(invitation, "configuration");
+    const enroll = await this.myInvitationBytes();
+    this.lm.contacts.set(id, locators.map((url) => ({ carrier: "wss", url, enroll })));
+    await this.lm.declare(Policy.make([this.id, id]));
+    this.lm.kick(id); this._note("bootstrap", id);
+  }
+  // Give a peer I am calling another chance NOW. A call that has waited longer than stuckMs for the first answer is abandoned (the other end stays silent, by design, towards a caller
+  // whose key it has not approved yet, and it may have approved it since), and the retry backoff is reset. Idempotent and cheap; call it whenever something changed on the other side.
+  retryPeer(peer, { stuckMs = 2500 } = {}) {
+    for (const c of [...this.hub.tx.values()]) if (c.peer === peer && c.wait === "challenge" && Date.now() - (c.startedAt ?? Date.now()) > stuckMs) this.hub.cancel(c, "retry");
+    this.lm.kick(peer);
+  }
+  // A relationship with a peer whose key I already trust: signaling path through `via` (a bootstrap or any peer both of us reach), my consent to a policy {me, peer}. Both ends doing the same agrees it.
+  async relate(peer, { via = [] } = {}) {
+    for (const v of via) await this.addPath([this.id, v, peer]).catch(() => {});
+    return this.propose({ parties: [this.id, peer] });
+  }
   // ---- pairing: ONE entry for whatever text the other device sent. It only picks which existing step the text belongs to; every check, approval and consent stays in that step
   // (a pasted invitation is a candidate that trusts nothing; an offer is answered only if it answers one of MY challenges; an answer is verified by RtcNode.finish).
   pair(text) {
@@ -120,7 +163,7 @@ export class App {
       throw new Error('expected at most 4 entries like {"urls":"stun:host:3478"} (turn: may add "username" and "credential")');
     this.settings.ice = list; await this._save(); this._note("ice", `${list.length} server(s); reload to apply`);
   }
-  async addPath(path) { const p = this.lm.addPath(path); this.settings.paths.push(p); await this._save(); this._note("path", p.join(">")); return p; }
+  async addPath(path) { const p = this.lm.addPath(path); if (!this.settings.paths.some((q) => q.join("\0") === p.join("\0"))) { this.settings.paths.push(p); await this._save(); } this._note("path", p.join(">")); return p; }
   async removePath(path) { this.lm.removePath(path); this.settings.paths = this.settings.paths.filter((p) => p.join("\0") !== path.join("\0")); await this._save(); }
   async carrySignaling(x, y, on = true) { if (on) { this.hub.allowRelay(x, y); this.settings.carry.push([x, y]); } else { this.hub.denyRelay(x, y); this.settings.carry = this.settings.carry.filter(([a, b]) => !(a === x && b === y)); } await this._save(); }
   // ---- policies: the same agent, the same stances; the UI only builds the request

@@ -168,6 +168,30 @@ export const decodePolicyFrame = (data) => (data[0] === 3 ? decodeSync(data) : d
 export const encodePolicyFrame = (x) => (x.type === "sync" ? encodeSync(x) : encodeRecord(x));
 export const policySigned = (x) => (x.type === "sync" ? syncSigned(x) : recordSigned(x));
 
+// ---------------------------------------------------------------------------------------------------------- section 28: generic application data (appdata.py)
+export const DATA = 4, MAX_DATA_PAYLOAD = 2048;
+export const DATA_DOMAIN = domain("p2p-topology-data/1");
+export function dataBody(m) {
+  if (!(m.payload instanceof Uint8Array) || m.payload.length > MAX_DATA_PAYLOAD) throw new WireError("payload too large");
+  const src = utf8(m.src), dst = utf8(m.dst);
+  if (src.length < 1 || src.length > MAX_ID || dst.length < 1 || dst.length > MAX_ID) throw new WireError("bad peer ID length");
+  return concat(u8(DATA), u64(m.inc), u64(m.id), u16(src.length), src, u16(dst.length), dst, u16(m.payload.length), m.payload);
+}
+export const dataSigned = (m) => concat(DATA_DOMAIN, dataBody(m));
+export const encodeData = (m) => concat(dataBody(m), m.sig);
+export function decodeData(data) {
+  const r = new Reader(data);
+  if (r.u8() !== DATA) throw new WireError("not a DATA frame");
+  const inc = r.u64(), id = r.u64();
+  const ends = [];
+  for (let i = 0; i < 2; i++) { const n = r.u16(); if (n < 1 || n > MAX_ID) throw new WireError("bad peer ID length"); ends.push(fromUtf8(r.take(n))); }
+  const k = r.u16();
+  if (k > MAX_DATA_PAYLOAD) throw new WireError("bad length");
+  const payload = Uint8Array.from(r.take(k)), sig = Uint8Array.from(r.rest());
+  if (sig.length !== 64) throw new WireError("bad length");
+  return { kind: "DATA", src: ends[0], dst: ends[1], inc, id, epoch: id, payload, sig };
+}
+
 // ---------------------------------------------------------------------------------------------------------- 12.1 transport control frames
 export const FORWARD = 0xf0, UNDELIVERED = 0xf1;
 export const REFUSED = 1, NO_ROUTE = 2;
@@ -213,11 +237,13 @@ export const decodeSignal = (t) => decodeSignalBytes(b64decodeValidate(t));
 
 // ---------------------------------------------------------------------------------------------------------- 16.2 TCP / WSS signaling frame
 export const MAX_SIGNAL = 16384, CHALLENGE = 32;
+export const ENROLL = 2;                       // Experiment 19: first byte of a client frame that puts its own invitation in front of its offer (an offer starts with 1)
 export const frame = (payload) => concat(u32(payload.length), payload);
 
 // ---------------------------------------------------------------------------------------------------------- 21.2 RTC-carried signaling (sigrelay.py)
 export const SIG = 0x20, SIGNOTICE = 0x21;
-export const S = { REQUEST: 1, CHALLENGE: 2, OFFER: 3, ANSWER: 4, REFUSED: 5, CANCEL: 6 };
+export const S = { REQUEST: 1, CHALLENGE: 2, OFFER: 3, ANSWER: 4, REFUSED: 5, CANCEL: 6, INTRODUCE: 7 };   // 7: Experiment 19, PROTOCOL.md 29.3
+export const MAX_PROOF = 256;
 export const MAX_SIG_BODY = 8192, MAX_SIG_PATH = 6;
 export const MAX_SIG_FRAME = 1 + 1 + 16 + 2 * (2 + MAX_ID) + 1 + MAX_SIG_PATH * (2 + MAX_ID) + 4 + MAX_SIG_BODY + 64;
 export const SIGRELAY_DOMAIN = domain("p2p-topology-sigrelay/1");
@@ -254,7 +280,7 @@ export function decodeSigFrame(data) {
   const n = r.u32();
   if (n > MAX_SIG_BODY) throw new WireError("oversize body");
   const body = Uint8Array.from(r.take(n)), sig = Uint8Array.from(r.take(64));
-  if (r.left !== 0 || stage < S.REQUEST || stage > S.CANCEL) throw new WireError("bad stage or trailing bytes");
+  if (r.left !== 0 || stage < S.REQUEST || stage > S.INTRODUCE) throw new WireError("bad stage or trailing bytes");
   return { stage, txid, src, dst, path, body, sig };
 }
 export function encodeSigNotice(reason, txid, origin, path) { return concat(u8(SIGNOTICE), u8(reason), txid, lp(origin), u8(path.length), ...path.map(lp)); }
@@ -265,7 +291,7 @@ export function decodeSigNotice(data) {
   if (r.left !== 0 || (reason !== 1 && reason !== 2)) throw new WireError("bad notice");
   return { reason, txid, origin, path };
 }
-export const goesForward = (f) => (f.stage === S.CANCEL ? f.src === f.path[0] : f.stage === S.REQUEST || f.stage === S.OFFER);
+export const goesForward = (f) => (f.stage === S.CANCEL ? f.src === f.path[0] : f.stage === S.REQUEST || f.stage === S.OFFER || f.stage === S.INTRODUCE);
 
 // ---------------------------------------------------------------------------------------------------------- 19.1 invitation, 18.1 contact record
 export const INVITE_DOMAIN = domain("p2p-invite/1");

@@ -3,12 +3,13 @@
 //  * everything that arrives is processed ONE FRAME AT A TIME (Mailbox), because Ed25519 in Web Crypto is asynchronous;
 //  * the offer/answer are non-trickle: local ICE gathering is waited for (bounded) before the signed SDP is made, like aiortc's.
 // `keys` maps a remote peer ID -> its approved raw 32-byte public key; `lifetimes` -> the lifetime of that approval (TrustDirectory).
-import { MAX_FRAME, MAX_TTL, MAX_PATH, FORWARD, UNDELIVERED, SIG, SIGNOTICE, REFUSED, NO_ROUTE, OFFER, ANSWER, encodeMsg, decodeMsg, encodePolicyFrame, decodePolicyFrame,
+import { MAX_FRAME, MAX_TTL, MAX_PATH, FORWARD, UNDELIVERED, SIG, SIGNOTICE, REFUSED, NO_ROUTE, OFFER, ANSWER, DATA, decodeData, encodeMsg, decodeMsg, encodePolicyFrame, decodePolicyFrame,
   encodeForward, encodeUndelivered, decodeUndelivered, signalSigned, signalBytes, encodeSignal, decodeSignal, WireError } from "../protocol/wire.js";
 import { concat, sha256, eq, cmpId } from "../protocol/bytes.js";
 import { verify } from "../crypto/ed25519.js";
 import { Peer, Mailbox, authentic, LINKED } from "../peer/messaging.js";
 import { PolicyAgent, MemoryPolicyStore, policyAuthentic } from "../peer/policy.js";
+import { DataPort, dataAuthentic } from "../peer/data.js";
 
 export const MAX_RELAYS = MAX_PATH;
 export class SignalingError extends Error {}
@@ -19,7 +20,7 @@ export class Log extends Array {                      // bounded: forgets the ol
 }
 
 export const DEFAULT_LIMITS = Object.freeze({ control_burst: 32, control_rate: 8, relay_burst: 128, relay_rate: 64, notice_burst: 16, notice_rate: 4,
-  discovery_burst: 16, discovery_rate: 2, signal_burst: 16, signal_rate: 4 });
+  discovery_burst: 16, discovery_rate: 2, signal_burst: 16, signal_rate: 4, data_burst: 64, data_rate: 32 });
 
 class Bucket {
   constructor(burst, rate, clock) { this.burst = burst; this.rate = rate; this.clock = clock; this.tokens = burst; this.t = clock(); }
@@ -56,6 +57,7 @@ export class RtcNode {
     this.relayed = new Log(); this.forwarded = { data: 0, control: 0 }; this.limited = new Map(); this.decisions = []; this.complaints = new Map(); this.unreachableTtl = 5;
     this.arrivals = new Log(); this.links = new Map(); this.events = new Log(); this.trace = new Log(); this.rejected = new Map(); this.undelivered = 0; this.drops = [];
     this.listeners = []; this.trustGate = null; this.discovery = null; this.sig = null;
+    this.data = new DataPort(this);                    // Experiment 19: generic application data (peer/data.js); inert until an application registers a handler
     this.mailbox = new Mailbox((e) => this._fault(e));
     this.faults = [];
     this.peer = new Peer(id, (m) => this._send(m), inc, identity, keys, helloEvery);
@@ -234,6 +236,7 @@ export class RtcNode {
     const b0 = data[0];
     if (b0 === SIG || b0 === SIGNOTICE) { if (this.sig) await this.sig.onFrame(link, data); else this._drop("sig-disabled", link); return; }
     if (data.length > MAX_FRAME) return this._drop("oversize", link);
+    if (b0 === DATA) return this._onData(link, data);
     if (b0 === FORWARD) return this._onForward(link, data);
     if (b0 === UNDELIVERED) return this._onUndelivered(link, data);
     if (b0 === 0x10 || b0 === 0x11 || b0 === 0x12) { if (this.discovery) await this.discovery.onFrame(link, data); else this._drop("discovery-off", link); return; }
@@ -250,12 +253,24 @@ export class RtcNode {
     if (msg.src !== link.remote) return this._drop("wrong-channel", link, msg);
     await this._deliver(msg, link.remote);
   }
+  async _onData(link, data) {
+    let m;
+    try { m = decodeData(data); } catch (e) { if (e instanceof WireError) return this._drop("malformed", link); throw e; }
+    if (m.src !== link.remote || m.dst !== this.id) return this._drop("wrong-channel", link, m);
+    if (!this._allow(link.remote, "data")) return this._drop("data-limit", link, m);
+    if (await this.data.receive(m, true)) this.arrivals.add([m.kind, m.src, link.remote, m.epoch]);
+  }
   async _deliver(msg, via) {
     const bad = this.peer.unauthenticated;
     await this.peer.receive(msg);
     if (this.peer.unauthenticated !== bad) { this._drop("unauthenticated", null, msg); return false; }
     this.trace.add(["rx", msg.kind, msg.src, msg.epoch]); this.arrivals.add([msg.kind, msg.src, via, msg.epoch]);
     return true;
+  }
+  async _deliverForwardedData(m, via) {
+    const ok = await this.data.receive(m, false);
+    if (ok) this.arrivals.add([m.kind, m.src, via, m.epoch]);
+    return ok;
   }
   async _deliverRecord(rec, via) {
     const r = await this.policy.receive(rec);
@@ -270,7 +285,7 @@ export class RtcNode {
       if (data.length < 3) throw new WireError("short");
       ttl = data[1];
       const inner = data.subarray(2);
-      msg = inner[0] === 2 || inner[0] === 3 ? decodePolicyFrame(inner) : decodeMsg(inner);
+      msg = inner[0] === 2 || inner[0] === 3 ? decodePolicyFrame(inner) : inner[0] === DATA ? decodeData(inner) : decodeMsg(inner);
     } catch (e) { if (e instanceof WireError) return this._drop("malformed", link); throw e; }
     if (ttl > MAX_RELAYS) return this._drop("malformed", link, msg);
     const control = msg.type !== undefined;
@@ -278,7 +293,7 @@ export class RtcNode {
     if (!this._hops(msg.src, [msg.src]).includes(link.remote) && !named) return this._drop("wrong-path", link, msg);
     if (!this._allow(link.remote, control ? "control" : "relay")) return this._drop(control ? "control-limit" : "relay-limit", link, msg);
     if (msg.dst === this.id) {
-      if (await (control ? this._deliverRecord(msg, link.remote) : this._deliver(msg, link.remote))) {
+      if (await (control ? this._deliverRecord(msg, link.remote) : msg.kind === "DATA" ? this._deliverForwardedData(msg, link.remote) : this._deliver(msg, link.remote))) {
         const k = `${msg.src}\0${link.remote}`;
         if (this.complaints.get(k)?.[0] === NO_ROUTE) this.complaints.delete(k);
       }
@@ -292,7 +307,7 @@ export class RtcNode {
       return this._undelivered(link, msg.dst, REFUSED, msg.src);
     }
     const key = this.keys.get(msg.src);
-    if (!key || !(await (control ? policyAuthentic(msg, key) : authentic(msg, key)))) return this._drop("relay-invalid", link, msg);
+    if (!key || !(await (control ? policyAuthentic(msg, key) : msg.kind === "DATA" ? dataAuthentic(msg, key) : authentic(msg, key)))) return this._drop("relay-invalid", link, msg);
     const hops = [...new Set(allowed.map((l) => l.next))];
     if (configured) for (const h of this._hops(msg.dst, [msg.dst])) if (!hops.includes(h)) hops.push(h);
     const ahead = hops.filter((h) => h !== link.remote);
