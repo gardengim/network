@@ -21,3 +21,5 @@ svg { width:100%; height:auto; max-height:22rem; border:1px solid var(--line); b
 footer { color:var(--mute); font-size:.85rem; }
 @media (max-width:40rem) { header, main, footer, nav { padding:.4rem .75rem; } .row { flex-direction:column; align-items:stretch; } }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.5rem 0; }
+
+svg.qr { max-height:none; max-width:34rem; border:0; background:#fff; display:block; margin:.5rem 0; } .qrbox { background:#fff; padding:.25rem; border-radius:8px; max-width:34rem; }

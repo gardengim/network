@@ -1,5 +1,6 @@
 // The DOM layer: draws App.view() and forwards user actions. Every string that comes from a peer or a record is inserted as TEXT (never as markup).
 import { App, checkPeerId } from "../app.js";
+import { qrSvg } from "./qr.js";
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -35,8 +36,22 @@ function identity(v) {
 }
 // Guided pairing: the same steps as Trust, Policies and Connections > Manual signaling, in order, with the clipboard done for you. Nothing here decides for you: you still
 // compare the fingerprint and type it, you still press the button that allows communication, and every signed message is checked exactly as before.
+// A text can also be handed over as a QR code. The QR holds a LINK to this page with the text after the #: the phone's camera app opens it, the browser never sends a
+// fragment to any server, and the page asks before using it. The link carries only the text that was shown on screen (a code, challenge, offer or answer).
+const qrOpen = { code: false, out: false };
+const linkFor = (text) => location.origin + location.pathname + location.search + "#p=" + text;
+let scanned = null;
+const qrBlock = (key, text) => {
+  if (!text) return [];
+  const box = qrOpen[key] ? (() => { let svg; try { svg = qrSvg(linkFor(text)); } catch { return [h("p", { class: "bad", "data-testid": "qr-too-long" }, "This text is too long for a QR code: use Copy / the clipboard instead.")]; } svg.dataset.link = linkFor(text); return [h("div", { class: "qrbox", "data-testid": "qr-" + key + "-img" }, svg), h("p", { class: "mute" }, "Scan it with the other device's camera: it opens this page and asks before using the text. Hold the screen still and make the code as large as you can.")]; })() : [];
+  return [h("button", { "data-testid": "qr-" + key, onclick: () => { qrOpen[key] = !qrOpen[key]; render(); } }, qrOpen[key] ? "Hide QR" : "Show as QR"), ...box];
+};
+const scannedCard = () => !scanned ? "" : h("div", { class: "card", "data-testid": "scanned" }, h("h3", {}, "A text arrived from a scanned link"),
+  h("p", {}, scanned.startsWith("p2p-invite-1:") ? "It looks like the other device's code." : scanned.startsWith("p2p-challenge:") ? "It looks like a challenge." : "It looks like an offer or an answer.", ` (${scanned.length} characters)`),
+  h("div", { class: "row" }, h("button", { "data-testid": "scanned-use", onclick: attempt(async () => { const t = scanned; scanned = null; return { note: await take(t) }; }, "") }, "Use it"),
+    h("button", { "data-testid": "scanned-ignore", onclick: () => { scanned = null; render(); } }, "Ignore")));
 const copy = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
-const sent = async (reply, to, what) => { draft["pair-out"] = reply; const c = await copy(reply); return `${what}: ${c ? "copied, " : "select and copy the text below, "}send it to ${to}`; };
+const sent = async (reply, to, what) => { draft["pair-out"] = reply; qrOpen.out = true; const c = await copy(reply); return `${what}: ${c ? "copied, " : "select and copy the text below, "}send it to ${to}`; };
 const take = async (text) => {
   const r = await app.pair(text);
   if (r.kind === "invitation") return r.status === "known" ? `${r.id} is already approved` : `read the code of ${r.id}: compare its fingerprint with the one on ${r.id}'s own screen, type it below and approve`;
@@ -57,14 +72,15 @@ function pair(v, code) {
     return h("div", { class: "card", "data-testid": "pair-peer" }, h("h3", {}, p, " ", h("small", {}, "approved")), ...step);
   };
   return h("section", {}, h("h2", {}, "Pair with another device"),
-    h("p", { class: "mute" }, "Open this page on both devices, create an identity on each, then follow the numbers. Everything stays on the two devices: nothing is sent to a server."),
+    h("p", { class: "mute" }, "Open this page on both devices, create an identity on each, then follow the numbers. Everything stays on the two devices: nothing is sent to a server. On different networks (for example a phone on mobile data) a public STUN server may be needed: Connections > ICE servers."),
+    scannedCard(),
     h("div", { class: "card" }, h("h3", {}, "1. Your code"), h("p", { class: "mute" }, "It names you and holds your public key, nothing else. Send it to the other device."),
       h("textarea", { id: "pair-code", "data-testid": "pair-code", readonly: true }, code),
-      h("button", { "data-testid": "pair-copy", onclick: attempt(async () => { if (!(await copy(code))) { document.getElementById("pair-code").select(); throw new Error("copying is blocked here: the text is selected, copy it by hand"); } }, "copied") }, "Copy my code")),
+      h("button", { "data-testid": "pair-copy", onclick: attempt(async () => { if (!(await copy(code))) { document.getElementById("pair-code").select(); throw new Error("copying is blocked here: the text is selected, copy it by hand"); } }, "copied") }, "Copy my code"), ...qrBlock("code", code)),
     h("div", { class: "card" }, h("h3", {}, "2. What the other device sent"), h("p", { class: "mute" }, "Its code, or later a challenge, offer or answer: paste whatever it sent; the page works out what to do and puts the reply on your clipboard."),
       h("button", { "data-testid": "pair-paste", onclick: attempt(async () => ({ note: await pasteAndGo() }), "") }, "Paste from clipboard and continue"),
       ...field("pair-in", "or paste it here", { area: true }), h("button", { "data-testid": "pair-go", onclick: attempt(async () => { const t = val("pair-in"); draft["pair-in"] = ""; return { note: await take(t) }; }, "") }, "Continue"),
-      ...field("pair-out", "Send this back (already copied when possible)", { area: true })),
+      ...field("pair-out", "Send this back (already copied when possible)", { area: true }), ...qrBlock("out", draft["pair-out"])),
     ...v.pending.map(candidate), ...v.trust.map(peerCard),
     !v.pending.length && !v.trust.length ? h("p", { class: "mute" }, "Nobody is paired yet.") : "");
 }
@@ -93,7 +109,9 @@ function connections(v) {
       h("button", { "data-testid": "loc-save", onclick: attempt(async () => { keep(); await app.setLocators(val("loc-peer").trim(), val("loc-url").split("\n").map((s) => s.trim()).filter(Boolean)); }, "locator saved") }, "Save"),
       h("ul", {}, Object.entries(v.locators).map(([p, l]) => h("li", {}, h("code", {}, p), " → ", l.map((x) => x.url).join(", "))))),
     h("div", { class: "card" }, h("h3", {}, "ICE servers (STUN / TURN)"), h("p", { class: "mute" }, "Empty means no third party is contacted, which only works on one network. A STUN server learns this browser's public address; a TURN server relays encrypted traffic. Credentials stay in this browser. Reload after saving."),
-      ...field("ice", 'JSON list, e.g. [{"urls":"stun:stun.example.org:3478"}]', { area: true }), h("button", { "data-testid": "ice-save", onclick: attempt(() => app.setIce(val("ice")), "saved: reload the page to apply") }, "Save")),
+      ...field("ice", 'JSON list, e.g. [{"urls":"stun:stun.example.org:3478"}]', { area: true }), h("button", { "data-testid": "ice-save", onclick: attempt(() => app.setIce(val("ice")), "saved: reload the page to apply") }, "Save"),
+      h("p", { class: "mute" }, "Only for devices on different networks. Google's public STUN server learns this browser's public IP address when it gathers candidates; nothing else is sent. It is not used unless you press this."),
+      h("button", { "data-testid": "ice-google", onclick: attempt(async () => { draft.ice = JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }]); await app.setIce(draft.ice); }, "saved Google's public STUN server: reload the page to apply") }, "Use Google's public STUN server")),
     h("div", { class: "card" }, h("h3", {}, "Signal through a peer I already have a session with"), h("p", { class: "mute" }, "Comma-separated path: me, relay(s), peer. The relay must also have agreed to carry signaling for that pair."),
       ...field("path", "Path"), h("button", { "data-testid": "path-add", onclick: attempt(async () => { keep(); await app.addPath(val("path").split(",").map((s) => s.trim())); }, "path saved") }, "Add path"),
       h("ul", {}, v.paths.map((p) => h("li", {}, h("code", {}, p.join(" > ")), " ", h("button", { onclick: attempt(() => app.removePath(p), "path removed") }, "Remove")))),
@@ -158,7 +176,7 @@ async function render() {
   nav.replaceChildren(...SECTIONS.map((s) => h("button", { "aria-current": String(s === section), "data-testid": "nav-" + s.toLowerCase(), onclick: () => { section = s; flash = ""; render(); } }, s)));
   let body;
   if (app.state === "needs-identity") body = h("section", {}, h("h2", {}, "Create this browser's identity"), h("p", {}, "Choose a Peer ID. It is a name, not a secret, and it decides who calls whom (the smaller ID calls). A key is made and kept in this browser; it cannot be exported."), ...field("new-id", "Peer ID"),
-    h("button", { "data-testid": "create-identity", onclick: async () => { keep(); const bad = checkPeerId(val("new-id")); if (bad) return say(bad, true); try { await app.createIdentity(val("new-id")); watch(); section = "Identity"; say("identity created"); } catch (e) { say(e.message, true); } } }, "Create identity"));
+    h("button", { "data-testid": "create-identity", onclick: async () => { keep(); const bad = checkPeerId(val("new-id")); if (bad) return say(bad, true); try { await app.createIdentity(val("new-id")); watch(); section = scanned ? "Pair" : "Identity"; say("identity created"); } catch (e) { say(e.message, true); } } }, "Create identity"));
   else if (!v) body = h("section", {}, h("h2", {}, { locked: "Another tab is using this profile", unavailable: "This browser cannot run a peer here", damaged: "The stored identity is damaged" }[app.state] ?? app.state), h("p", { "data-testid": "why" }, app.why), h("p", { class: "mute" }, "Nothing was created and nothing will be replaced."));
   else body = section === "About" ? await about() : section === "Pair" ? pair(v, await app.myInvitation()) : { Identity: identity, Trust: trust, Connections: connections, Policies: policies, Topology: topology, Diagnostics: diagnostics }[section](v);
   main.replaceChildren(flash ? h("p", { role: "status", "data-testid": "flash", class: flash.startsWith("✗") ? "bad" : "ok" }, flash) : "", body);
@@ -173,4 +191,12 @@ const picture = () => app.state === "running" ? JSON.stringify(app.view(), (_, x
 const interacting = () => { const a = document.activeElement, sel = getSelection(); return (main.contains(a) && ["INPUT", "TEXTAREA"].includes(a.tagName)) || (sel && !sel.isCollapsed && main.contains(sel.anchorNode)); };
 const watch = () => app.subscribe(() => { if (!interacting() && picture() !== shown) render(); });
 if (app.state === "running") watch();
+// A link made by a QR code (#p=text): take the text out of the address at once, then hand it to the one tab that owns this profile (a second tab cannot run a peer).
+const hash = /^#p=(.+)$/s.exec(location.hash);
+let incoming = null;
+if (hash) { history.replaceState(null, "", location.pathname + location.search); try { incoming = decodeURIComponent(hash[1]).trim(); } catch { incoming = hash[1].trim(); } }
+const bc = "BroadcastChannel" in globalThis ? new BroadcastChannel("p2p-pair") : null;
+if (bc) bc.onmessage = (e) => { if (app.state === "running" && typeof e.data === "string" && e.data.length < 4000) { scanned = e.data; section = "Pair"; render(); } };
+if (incoming && app.state === "locked") { bc?.postMessage(incoming); flash = "✓ the scanned text was sent to your other tab of this page: switch to it and press Use it; you can close this tab"; }
+else if (incoming && incoming.length < 4000) { scanned = incoming; if (app.state === "running") section = "Pair"; }
 await render();

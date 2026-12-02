@@ -1,7 +1,7 @@
 {
  "name": "p2p-topology-web",
  "version": "0.1.0",
- "root": "e46be701a17c8a9027c0fc5898106351b4f6dbeb4f2331adc2ddd5b92dc7fd46",
+ "root": "13afb5760f32a05ff31b0af05edb36b42ff56482e6be2246d6fd672535e3aef7",
  "files": {
   "favicon.svg": "a075a26abecf0c16dc756d6dfd4334bd1f1cd0b4741ffb5fa61b300637f0ce11",
   "index.html": "3d6ddd2b1cced8d5c5a1853549028fc47df27a237b1437f3b79c83889fce9af7",
@@ -20,7 +20,8 @@
   "src/signaling/manual.js": "9a7ca6b3b13c354b2014c2cf0074566b4569e3ec179549f354caf55fcd0778bd",
   "src/signaling/wss.js": "3186c8c07a8069df2f71351c36af87c29f7654c041789922ce37ed11e1a9f416",
   "src/storage/idb.js": "cd0f91cc8d95f003d4092de4d330f14c6f1ee5dbe57e22e049257c61629fc94e",
-  "src/ui/main.js": "86dc98ea005863ce2835ceb0240a1aec060ad9acd803e9c02e6f24891a0e7024",
-  "src/ui/style.css": "6275d3f5e29c1d4728a7cb1495d51bca5dd817e87d7492994dc8aa6438b9f13b"
+  "src/ui/main.js": "00ccb2fd238640fd984081768b7f53e3003da557ad6131231915ce49f1520c58",
+  "src/ui/qr.js": "3fb6bea4d75e1d7d528ae931d7efcfedd0eb403aa1a2d6d548de5dc2aff2ba4b",
+  "src/ui/style.css": "cd03919bc115d40c9d21f576f75d2c845ed8b4b05d1e39ea7bebe465327795f2"
  }
 }
